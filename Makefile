@@ -24,7 +24,7 @@ SEMANTIC_TEST_SRC = $(COMPILER_DIR)/test_semantic.c
 
 .PHONY: all clean test test-lexer test-parser test-semantic runtime compiler
 
-all: runtime compiler
+all: runtime compiler rhelix
 
 $(BUILD_DIR):
 	mkdir -p $(BUILD_DIR)
@@ -103,3 +103,6 @@ rhelix: | $(BUILD_DIR)
 	$(CC) $(CFLAGS) $(RUNTIME_SRCS) $(COMPILER_SRCS) $(RUNTIME_DIR)/rhelix.c -o $(BUILD_DIR)/rhelix
 	@echo ""
 	@echo "REPL built. Run with: ./$(BUILD_DIR)/rhelix"
+
+clean:
+	rm -rf $(BUILD_DIR)/*
