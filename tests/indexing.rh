@@ -1,0 +1,38 @@
+# Reading by index
+nums = [10, 20, 30, 40]
+print(nums[0])
+print(nums[3])
+
+# Negative indexes count from the end
+print(nums[-1])
+print(nums[-4])
+
+# Index with an expression
+i = 1
+print(nums[i + 1])
+
+# Indexing a literal directly
+print([5, 6, 7][2])
+
+# Strings are indexable too
+word = "RHelix"
+print(word[0])
+print(word[-1])
+
+# Assignment
+nums[1] = 99
+print(nums)
+nums[-1] = 0
+print(nums)
+
+# Nested lists
+grid = [[1, 2], [3, 4]]
+print(grid[1][0])
+grid[0][1] = 9
+print(grid)
+
+# Index-driven loop
+total = 0
+for k in range(len(nums)):
+    total = total + nums[k]
+print(total)

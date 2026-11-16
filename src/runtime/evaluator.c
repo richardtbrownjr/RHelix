@@ -329,6 +329,122 @@ if (callee.kind != VAL_FUNCTION || !callee.as.function) {
     return return_value;
 }
 
+// === Subscripts (indexing) ===
+
+// Converts a possibly-negative index into a valid array position.
+// Python semantics: -1 is the last element. Reports an error and
+// returns false if the index is out of range.
+static bool normalize_index(ASTNode* node, long long raw, int count, int* out) {
+    long long idx = raw < 0 ? raw + count : raw;
+    if (idx < 0 || idx >= count) {
+        runtime_error(node, "index %lld out of range for length %d", raw, count);
+        return false;
+    }
+    *out = (int)idx;
+    return true;
+}
+
+// Reads xs[i] for lists and strings.
+static Value eval_subscript(ASTNode* node, Environment* env) {
+    // Evaluate the index first, before borrowing any pointers into storage
+    Value index = evaluate(node->as.subscript.index, env);
+    if (index.kind != VAL_INT) {
+        value_destroy(&index);
+        return runtime_error(node, "indices must be integers");
+    }
+    long long raw = index.as.i;
+    value_destroy(&index);
+
+    // Borrow the container when it's a plain variable, so reading one
+    // element doesn't deep-copy the whole list. Otherwise evaluate it.
+    Value owned = value_none();
+    Value* container;
+    ASTNode* object = node->as.subscript.object;
+    if (object->type == AST_IDENTIFIER) {
+        container = env_get(env, object->as.identifier.name);
+        if (!container) {
+            return runtime_error(object, "undefined variable '%s'",
+                                 object->as.identifier.name);
+        }
+    } else {
+        owned = evaluate(object, env);
+        container = &owned;
+    }
+
+    Value result;
+    int idx;
+    if (container->kind == VAL_LIST && container->as.list) {
+        if (normalize_index(node, raw, container->as.list->count, &idx)) {
+            result = value_clone(container->as.list->items[idx]);
+        } else {
+            result = value_none();
+        }
+    } else if (container->kind == VAL_STRING) {
+        if (normalize_index(node, raw, container->as.string.length, &idx)) {
+            char buf[2] = { container->as.string.chars[idx], '\0' };
+            result = value_string(buf);
+        } else {
+            result = value_none();
+        }
+    } else {
+        result = runtime_error(node,
+            "value is not subscriptable (only lists and strings support [])");
+    }
+
+    value_destroy(&owned);  // No-op when we borrowed
+    return result;
+}
+
+// Resolves an assignment target to a pointer into live storage.
+// Identifiers resolve to their env slot; xs[i] resolves to the list
+// slot. Works recursively, so grid[0][1] = x works too.
+// Returns NULL (after reporting an error) if the target isn't assignable.
+static Value* resolve_place(ASTNode* node, Environment* env) {
+    if (node->type == AST_IDENTIFIER) {
+        Value* stored = env_get(env, node->as.identifier.name);
+        if (!stored) {
+            runtime_error(node, "undefined variable '%s'",
+                          node->as.identifier.name);
+            return NULL;
+        }
+        return stored;
+    }
+
+    if (node->type == AST_SUBSCRIPT) {
+        // Evaluate the index BEFORE taking pointers, so nothing the
+        // index expression does can move memory under us.
+        Value index = evaluate(node->as.subscript.index, env);
+        if (index.kind != VAL_INT) {
+            value_destroy(&index);
+            runtime_error(node, "indices must be integers");
+            return NULL;
+        }
+        long long raw = index.as.i;
+        value_destroy(&index);
+
+        Value* container = resolve_place(node->as.subscript.object, env);
+        if (!container) return NULL;
+
+        if (container->kind == VAL_STRING) {
+            runtime_error(node, "strings are immutable; cannot assign to an index");
+            return NULL;
+        }
+        if (container->kind != VAL_LIST || !container->as.list) {
+            runtime_error(node, "only lists support index assignment");
+            return NULL;
+        }
+
+        int idx;
+        if (!normalize_index(node, raw, container->as.list->count, &idx)) {
+            return NULL;
+        }
+        return &container->as.list->items[idx];
+    }
+
+    runtime_error(node, "cannot assign to this expression");
+    return NULL;
+}
+
 // === Main expression dispatch ===
 
 Value evaluate(ASTNode* node, Environment* env) {
@@ -415,7 +531,7 @@ Value evaluate(ASTNode* node, Environment* env) {
         case AST_ATTRIBUTE:
             return runtime_error(node, "attribute access not yet supported");
         case AST_SUBSCRIPT:
-            return runtime_error(node, "subscripts not yet supported");
+            return eval_subscript(node, env);
       case AST_LIST_LITERAL: {
           Value list_val = value_list();
           if (list_val.kind != VAL_LIST) {
@@ -457,14 +573,30 @@ StmtResult evaluate_statement(ASTNode* node, Environment* env) {
         // === Assignment ===
         case AST_ASSIGNMENT: {
             ASTNode* target = node->as.assignment.target;
-            if (target->type != AST_IDENTIFIER) {
-                return stmt_ok(runtime_error(node,
-                    "assignment target must be an identifier (Session 5 for attributes/subscripts)"));
+
+            if (target->type == AST_IDENTIFIER) {
+                Value rhs = evaluate(node->as.assignment.value, env);
+                env_assign(env, target->as.identifier.name, rhs);
+                return stmt_ok(value_none());
             }
-            Value rhs = evaluate(node->as.assignment.value, env);
-            env_assign(env, target->as.identifier.name, rhs);
-            return stmt_ok(value_none());
-        }
+
+            if (target->type == AST_SUBSCRIPT) {
+                // Python order: evaluate the right-hand side first
+                Value rhs = evaluate(node->as.assignment.value, env);
+                Value* slot = resolve_place(target, env);
+                if (!slot) {
+                    value_destroy(&rhs);
+                    return stmt_ok(value_none());
+                }
+                value_destroy(slot);  // Free the old element
+                *slot = rhs;          // List takes ownership of the new one
+                return stmt_ok(value_none());
+            }
+
+    return stmt_ok(runtime_error(node,
+        "assignment target must be an identifier or subscript"));
+}
+
 
         // === If statement ===
         case AST_IF: {
