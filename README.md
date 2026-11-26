@@ -146,40 +146,35 @@ def withdraw(account, amount):
 
 ## In Progress
 
+### Interpreter
+- [ ] Classes and instances
+- [ ] Dict literals
+- [ ] Cycle collection for reference cycles
+
+### Backend
+- [ ] Code generation
+
 ## Known Issues
 
-- **Lists use copy semantics.** Every variable read deep-copies, so a function that modifies a list it was passed does not change the caller's list (Python would). Same root cause as the nested-closure bug: Values don't have shared, reference-counted lifetimes yet. Fix planned with candidate (A).
-- **Nested closures** that reference an enclosing function's locals after it returns dangle. Documented in `tests/known_issues/nested_closures.rh`.
-- **Augmented assignment** (`+=` etc.) parses but is not yet evaluated.
-
-### Interpreter
-- [ ] Augmented assignment evaluation
-- [ ] Shared value lifetimes (refcounting)
-- [ ] Classes and instances
-
-### Backend
-- [ ] Code generation
-
-### Frontend (parser)
-
-
-### Semantic Analysis
-- [ ] Type checking against annotations
-
-### Backend
-- [ ] Code generation
+- **Reference cycles leak memory.** Lists, functions, and environments are reference counted, and refcounting can't free cycles: a nested function and the scope it closes over keep each other alive, as does a list that contains itself (`xs[0] = xs`). This leaks memory but never crashes. Planned fix: a cycle collector (candidate G).
+- **No `global` or `nonlocal`.** Assignment inside a function always creates a local, so a function can read a global but can't rebind it. Changing elements of a global list (`data[0] += 1`) works.
+- **List equality is identity.** `[1, 2] == [1, 2]` is false because lists compare by identity, not contents.
+- **Column numbers in error messages are sometimes off by one.**
 
 ## Build and Test
 
 Requires `gcc` (or `clang`) and `make`. No other dependencies.
 
 ```bash
-make             # Build runtime and compiler libraries
-make test        # Runtime memory manager test suite
-make test-lexer  # Lexer test suite
-make test-parser # Parser test suite
-make clean       # Remove build artifacts
+make                    # Build runtime, compiler, and the rhelix interpreter
+make clean              # Remove all build artifacts
+./tests/run_tests.sh    # Run the .rh program test suite
+./build/rhelix          # Start the REPL
+./build/rhelix file.rh  # Run a program
 ```
+
+C unit test suites: `make test`, `make test-lexer`, `make test-parser`, `make test-semantic`, `make test-value`, `make test-evaluator`, `make test-environment`.
+
 
 ## Project Structure
 RHelix/
@@ -310,8 +305,11 @@ utilities.
 - ✅ Test suite with 12 passing tests — `tests/` directory holds `.rh` source files paired with `.expected` output files covering every shipped feature: hello, arithmetic, strings, comparisons, conditionals, while loops with break/continue, for loops with all three range forms, functions, recursion (`fib(15)` → `610`, `fact(10)` → `3628800`), top-level closures, all 10 built-ins, and a composition capstone (`sum_to`, `sum_evens_to`, `count_down`); `tests/run_tests.sh` runs the whole suite with PASS/FAIL diffs and clean summary; `tests/known_issues/nested_closures.rh` documents a legitimate bug surfaced by the suite — nested function definitions capture a FunctionValue pointer to their enclosing call_env which gets destroyed when the outer function returns, dangling the closure (needs refcount or GC on Environments to fix properly)
 - 📝 Correction — the "parser literal bug" referenced in earlier 🚧 entries never existed; RHelix uses Python 3 capitalization for literals (`True`/`False`/`None`), and the parser handles them correctly in all positions; the "bug" we had been documenting was actually six weeks of me typing lowercase at the REPL and misreading the resulting `undefined variable` errors as a parser issue; test suite caught the real story
 - ✅ List and string indexing — `nums[0]`, `nums[-1]`, `word[0]`, `nums[1] = 99`, `grid[0][1] = 9`; `resolve_place` gives assignment a pointer into live storage, the foundation augmented assignment (`+=`) will reuse; test suite grows to 14 passing with `tests/indexing.rh`; also found and fixed a Makefile with no `clean` rule and an interpreter target missing from `all`, which had let a two-week-old `build/rhelix` silently run the tests
-- 🚧 Next-session candidates (weekly cadence during book period): (F) augmented assignment in the evaluator — `+=`, `-=`, `*=`, `/=`, `%=` parse but hit "unsupported AST node type" at runtime; small session reusing `resolve_place` + `eval_arithmetic`; (A) shared lifetimes via Environment/Value refcounting — fixes nested closures AND list copy semantics; (B) classes and instances — after A; (D) error messages with source context; (E) dict literals via VAL_DICT — reuses today's subscript machinery
-
+- ✅ Augmented assignment — `+=`, `-=`, `*=`, `/=`, `%=` on variables, list elements, and nested elements (`grid[1][0] += 10`) via `resolve_place`; `eval_arithmetic` now takes the operator as a parameter; a failed operation keeps the old value instead of storing None
+- ✅ Python scoping rules — assignment and loop variables inside a function now bind locally instead of overwriting a global of the same name (`x = 1; def f(): x = 2` leaves global `x` at 1); `x += 1` requires `x` in the current scope; new `env_get_local`; also fixed an augmented-assignment case that had been pasted inside `AST_ASSIGNMENT`
+- ✅ Shared lists — `ListValue` is reference counted; `b = a` and function arguments share the same list, so `zero_first(nums)` changes the caller's list like Python
+- ✅ Nested closures fixed — Environments and FunctionValues are reference counted; a function keeps its defining scope alive after the outer call returns, so `make_adder` and `make_counter` patterns work and independent counters stay independent; retires the long-standing nested-closure known issue; 18 program tests and all seven C test suites passing
+- 🚧 Next-session candidates: (B) classes and instances — `VAL_CLASS`, `VAL_INSTANCE`, method dispatch with `self` binding, `AST_ATTRIBUTE` reads and writes; now unblocked by shared lifetimes, so instances can be shared and mutated through `self`; (E) dict literals via `VAL_DICT` — reuses the subscript and refcount machinery; (D) error messages with source context lines; (G) cycle collection — refcounting can't free cycles (a nested function and the scope it closes over, or a list containing itself), which currently leak; `memory_manager.c` has a stub for this
 
 ## License
 
