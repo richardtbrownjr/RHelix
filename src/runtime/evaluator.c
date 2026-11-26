@@ -80,8 +80,7 @@ static StmtResult stmt_continue(void) {
 
 // === Binary arithmetic ===
 
-static Value eval_arithmetic(ASTNode* node, Value left, Value right) {
-    TokenType op = node->as.binary.op;
+static Value eval_arithmetic(ASTNode* node, TokenType op, Value left, Value right) {
 
     if (left.kind == VAL_STRING && right.kind == VAL_STRING) {
         if (op == TOKEN_PLUS) {
@@ -498,7 +497,7 @@ Value evaluate(ASTNode* node, Environment* env) {
             else if (op == TOKEN_PLUS || op == TOKEN_MINUS ||
                      op == TOKEN_STAR || op == TOKEN_SLASH ||
                      op == TOKEN_PERCENT) {
-                result = eval_arithmetic(node, left, right);
+                result = eval_arithmetic(node, op, left, right);
             }
             else {
                 result = runtime_error(node, "unsupported binary operator");
@@ -592,6 +591,33 @@ StmtResult evaluate_statement(ASTNode* node, Environment* env) {
                 *slot = rhs;          // List takes ownership of the new one
                 return stmt_ok(value_none());
             }
+            // === Augmented assignment (+=, -=, *=, /=, %=) ===
+case AST_AUGMENTED_ASSIGNMENT: {
+    // Evaluate the right-hand side first
+    Value rhs = evaluate(node->as.augmented_assignment.value, env);
+
+    // Find the target's live storage (identifier or subscript)
+    Value* slot = resolve_place(node->as.augmented_assignment.target, env);
+    if (!slot) {
+        value_destroy(&rhs);
+        return stmt_ok(value_none());
+    }
+
+    Value result = eval_arithmetic(node,
+                                   node->as.augmented_assignment.op,
+                                   *slot, rhs);
+    value_destroy(&rhs);
+
+    // Arithmetic never legitimately produces None, so None means
+    // an error was reported. Keep the old value, like Python does.
+    if (result.kind == VAL_NONE) {
+        return stmt_ok(value_none());
+    }
+
+    value_destroy(slot);  // Free the old value
+    *slot = result;       // Store the new one
+    return stmt_ok(value_none());
+}
 
     return stmt_ok(runtime_error(node,
         "assignment target must be an identifier or subscript"));
