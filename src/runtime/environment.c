@@ -106,6 +106,12 @@ Value* env_get(Environment* env, const char* name) {
     return NULL;
 }
 
+Value* env_get_local(Environment* env, const char* name) {
+    if (!env || !name) return NULL;
+    int idx = find_local(env, name);
+    return idx >= 0 ? &env->bindings[idx].value : NULL;
+}
+
 void env_assign(Environment* env, const char* name, Value value) {
     if (!env || !name) {
         value_destroy(&value);

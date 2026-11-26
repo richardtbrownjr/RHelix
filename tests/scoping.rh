@@ -1,0 +1,29 @@
+# Assignment inside a function creates a local
+x = 1
+def set_local():
+    x = 2
+    return x
+print(set_local())
+print(x)
+
+# Functions can still read globals
+greeting = "hi"
+def read_global():
+    return greeting
+print(read_global())
+
+# Loop variables inside a function stay local
+i = 100
+def count_up():
+    for i in range(3):
+        pass
+    return i
+print(count_up())
+print(i)
+
+# Changing an element of a global list is allowed (the name is only read)
+data = [1, 2, 3]
+def bump_first():
+    data[0] += 10
+bump_first()
+print(data)

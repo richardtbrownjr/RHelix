@@ -67,6 +67,11 @@ void env_define(Environment* env, const char* name, Value value);
 // is not found in any scope.
 Value* env_get(Environment* env, const char* name);
 
+// Look up a name in THIS scope only (no parent walk).
+// Returns a non-owning pointer, or NULL if not defined here.
+Value* env_get_local(Environment* env, const char* name);
+
+
 // Assign to an existing binding. Walks the parent chain to find
 // where the name is defined and updates it there. If not found
 // anywhere, defines it in the current scope (Python's default

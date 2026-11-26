@@ -570,12 +570,15 @@ StmtResult evaluate_statement(ASTNode* node, Environment* env) {
             return stmt_ok(evaluate(node->as.expression_stmt.expression, env));
 
         // === Assignment ===
+        // Assigning to a bare name always binds in the CURRENT scope,
+        // like Python: inside a function, `x = 2` creates a local and
+        // never overwrites a global named x.
         case AST_ASSIGNMENT: {
             ASTNode* target = node->as.assignment.target;
 
             if (target->type == AST_IDENTIFIER) {
                 Value rhs = evaluate(node->as.assignment.value, env);
-                env_assign(env, target->as.identifier.name, rhs);
+                env_define(env, target->as.identifier.name, rhs);
                 return stmt_ok(value_none());
             }
 
@@ -591,38 +594,51 @@ StmtResult evaluate_statement(ASTNode* node, Environment* env) {
                 *slot = rhs;          // List takes ownership of the new one
                 return stmt_ok(value_none());
             }
-            // === Augmented assignment (+=, -=, *=, /=, %=) ===
-case AST_AUGMENTED_ASSIGNMENT: {
-    // Evaluate the right-hand side first
-    Value rhs = evaluate(node->as.augmented_assignment.value, env);
 
-    // Find the target's live storage (identifier or subscript)
-    Value* slot = resolve_place(node->as.augmented_assignment.target, env);
-    if (!slot) {
-        value_destroy(&rhs);
-        return stmt_ok(value_none());
-    }
+            return stmt_ok(runtime_error(node,
+                "assignment target must be an identifier or subscript"));
+        }
 
-    Value result = eval_arithmetic(node,
-                                   node->as.augmented_assignment.op,
-                                   *slot, rhs);
-    value_destroy(&rhs);
+        // === Augmented assignment (+=, -=, *=, /=, %=) ===
+        case AST_AUGMENTED_ASSIGNMENT: {
+            ASTNode* target = node->as.augmented_assignment.target;
+            Value rhs = evaluate(node->as.augmented_assignment.value, env);
 
-    // Arithmetic never legitimately produces None, so None means
-    // an error was reported. Keep the old value, like Python does.
-    if (result.kind == VAL_NONE) {
-        return stmt_ok(value_none());
-    }
+            Value* slot;
+            if (target->type == AST_IDENTIFIER) {
+                // `x += 1` assigns to x, so x must exist in this scope
+                // (Python rule: a function can't += a global without `global`)
+                slot = env_get_local(env, target->as.identifier.name);
+                if (!slot) {
+                    value_destroy(&rhs);
+                    return stmt_ok(runtime_error(node,
+                        "'%s' is not defined in this scope",
+                        target->as.identifier.name));
+                }
+            } else {
+                // xs[i] += v: xs itself is only read, so normal lookup applies
+                slot = resolve_place(target, env);
+                if (!slot) {
+                    value_destroy(&rhs);
+                    return stmt_ok(value_none());
+                }
+            }
 
-    value_destroy(slot);  // Free the old value
-    *slot = result;       // Store the new one
-    return stmt_ok(value_none());
-}
+            Value result = eval_arithmetic(node,
+                                           node->as.augmented_assignment.op,
+                                           *slot, rhs);
+            value_destroy(&rhs);
 
-    return stmt_ok(runtime_error(node,
-        "assignment target must be an identifier or subscript"));
-}
+            // Arithmetic never legitimately produces None, so None means
+            // an error was reported. Keep the old value, like Python does.
+            if (result.kind == VAL_NONE) {
+                return stmt_ok(value_none());
+            }
 
+            value_destroy(slot);  // Free the old value
+            *slot = result;       // Store the new one
+            return stmt_ok(value_none());
+        }
 
         // === If statement ===
         case AST_IF: {
@@ -759,7 +775,7 @@ case AST_AUGMENTED_ASSIGNMENT: {
               long long current = r->start;
               while ((step > 0 && current < r->stop) ||
                      (step < 0 && current > r->stop)) {
-                  env_assign(env, node->as.for_stmt.var_name, value_int(current));
+                  env_define(env, node->as.for_stmt.var_name, value_int(current));
 
                   if (node->as.for_stmt.body) {
                       StmtResult body_result = evaluate_statement(node->as.for_stmt.body, env);
@@ -785,7 +801,7 @@ case AST_AUGMENTED_ASSIGNMENT: {
               for (int i = 0; i < l->count; i++) {
                   // Bind loop variable to a clone so loop mutations don't
                   // corrupt the source list
-                  env_assign(env, node->as.for_stmt.var_name,
+                  env_define(env, node->as.for_stmt.var_name,
                              value_clone(l->items[i]));
 
                   if (node->as.for_stmt.body) {
