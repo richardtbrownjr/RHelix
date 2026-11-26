@@ -5,7 +5,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-// Initial capacity for the bindings array. Grows as needed.
 #define INITIAL_CAPACITY 8
 
 // === Lifecycle ===
@@ -22,27 +21,34 @@ Environment* env_create(Environment* parent) {
 
     env->count = 0;
     env->capacity = INITIAL_CAPACITY;
+    env->refcount = 1;
     env->parent = parent;
+    env_retain(parent);  // A child keeps its parent alive
     return env;
+}
+
+void env_retain(Environment* env) {
+    if (env) env->refcount++;
 }
 
 void env_destroy(Environment* env) {
     if (!env) return;
+    if (--env->refcount > 0) return;  // Still in use (e.g., by a closure)
 
-    // Free each binding's name string and destroy its Value.
+    Environment* parent = env->parent;
+
     for (int i = 0; i < env->count; i++) {
         free(env->bindings[i].name);
         value_destroy(&env->bindings[i].value);
     }
-
     free(env->bindings);
     free(env);
+
+    env_destroy(parent);  // Release our reference on the parent
 }
 
 // === Helpers ===
 
-// Find a binding by name in THIS scope only (does not walk parents).
-// Returns the index, or -1 if not found.
 static int find_local(Environment* env, const char* name) {
     for (int i = 0; i < env->count; i++) {
         if (strcmp(env->bindings[i].name, name) == 0) {
@@ -52,7 +58,6 @@ static int find_local(Environment* env, const char* name) {
     return -1;
 }
 
-// Grow the bindings array when we hit capacity.
 static bool grow_if_needed(Environment* env) {
     if (env->count < env->capacity) return true;
 
@@ -70,11 +75,10 @@ static bool grow_if_needed(Environment* env) {
 
 void env_define(Environment* env, const char* name, Value value) {
     if (!env || !name) {
-        value_destroy(&value);  // Would leak otherwise
+        value_destroy(&value);
         return;
     }
 
-    // If name already exists in THIS scope, overwrite the Value.
     int existing = find_local(env, name);
     if (existing >= 0) {
         value_destroy(&env->bindings[existing].value);
@@ -82,7 +86,6 @@ void env_define(Environment* env, const char* name, Value value) {
         return;
     }
 
-    // New binding. Grow storage if needed.
     if (!grow_if_needed(env)) {
         value_destroy(&value);
         return;
@@ -95,13 +98,9 @@ void env_define(Environment* env, const char* name, Value value) {
 
 Value* env_get(Environment* env, const char* name) {
     if (!env || !name) return NULL;
-
-    // Walk the scope chain, current up to global.
     for (Environment* current = env; current; current = current->parent) {
         int idx = find_local(current, name);
-        if (idx >= 0) {
-            return &current->bindings[idx].value;
-        }
+        if (idx >= 0) return &current->bindings[idx].value;
     }
     return NULL;
 }
@@ -117,8 +116,6 @@ void env_assign(Environment* env, const char* name, Value value) {
         value_destroy(&value);
         return;
     }
-
-    // Walk the scope chain looking for an existing binding.
     for (Environment* current = env; current; current = current->parent) {
         int idx = find_local(current, name);
         if (idx >= 0) {
@@ -127,8 +124,5 @@ void env_assign(Environment* env, const char* name, Value value) {
             return;
         }
     }
-
-    // Not found anywhere - define in current scope.
-    // (Python's default; can be refined when we add `global`/`nonlocal`.)
     env_define(env, name, value);
 }

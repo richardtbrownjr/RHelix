@@ -673,6 +673,8 @@ StmtResult evaluate_statement(ASTNode* node, Environment* env) {
             }
             fn->definition = node;
             fn->closure = env;
+            env_retain(env);   // The function keeps its defining scope alive
+            fn->refcount = 1;  // Owned by the binding created below
             fn->name = node->as.function_def.name
                 ? strdup(node->as.function_def.name)
                 : strdup("<anonymous>");

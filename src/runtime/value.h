@@ -45,8 +45,9 @@ typedef struct Value Value;
 // program end). Refcounting or GC will fix that in a future session.
 typedef struct FunctionValue {
     struct ASTNode* definition;    // AST_FUNCTION_DEF node - non-owning
-    struct Environment* closure;   // Captured env - non-owning
+    struct Environment* closure;   // Owning reference (retained on creation)
     char* name;                    // Owned - strdup'd
+    int refcount;                  // Number of Values sharing this function
 } FunctionValue;
 
 // A native (C-implemented) function callable from RHelix code. Used

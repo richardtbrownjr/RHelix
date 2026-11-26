@@ -1,81 +1,68 @@
 // environment.h - Runtime environment (variable scope) for RHelix
 //
-// An Environment maps variable names to Values. Every scope in a
-// running program has one - the global scope, each function call,
-// each nested block.
+// An Environment maps variable names to Values. Environments chain via
+// parent pointers to form scope chains; lookup walks from the current
+// scope up to global, and the first match wins (shadowing).
 //
-// Environments chain via parent pointers to form scope chains. When
-// looking up a name, we walk the chain from current scope up to
-// global. The first match wins (that's how shadowing works).
+// Lifetime: Environments are reference counted. env_create returns an
+// environment with refcount 1 and takes a reference on its parent.
+// Functions take a reference on their closure environment. env_destroy
+// RELEASES a reference; the environment is freed only when the last
+// reference goes away. This is what lets a closure outlive the
+// function call that created it.
 //
-// Ownership contract:
-// - Environment OWNS its name strings (strdup'd on define, freed on destroy)
-// - Environment OWNS its Value bindings (destroyed on env_destroy)
-// - Parent pointer is a non-owning reference - destroying a child
-//   scope does NOT destroy the parent
-// - env_get returns a NON-OWNING pointer into the env's storage.
-//   The caller can READ the Value but must not free it. If the
-//   caller needs to keep the Value beyond the environment's
-//   lifetime, they must copy it (value_clone will exist eventually)
+// Known limitation: a function stored in the same scope it closes over
+// forms a cycle (scope -> function -> scope) and is never freed. That's
+// a leak, not a crash. A cycle collector can fix it later.
 //
-// Storage: linear array with linear search. Environments typically
-// have small numbers of bindings (10-50) so a hash map is
-// unnecessary overhead. If profiling ever shows this matters, we
-// can swap in a hash map behind the same API.
+// Ownership:
+// - Environment owns its name strings and its Value bindings
+// - env_get / env_get_local return NON-OWNING pointers into storage
 
 #ifndef RHELIX_ENVIRONMENT_H
 #define RHELIX_ENVIRONMENT_H
 
 #include "value.h"
 
-// A single name → value binding.
 typedef struct Binding {
     char* name;    // Owned; strdup'd on define
-    Value value;   // Owned; destroyed on env_destroy
+    Value value;   // Owned; destroyed when the environment is freed
 } Binding;
 
-// An environment (scope). Bindings live in a dynamically-grown array.
-// Parent pointer chains scopes for name lookup.
 typedef struct Environment {
     Binding* bindings;
     int count;
     int capacity;
-    struct Environment* parent;  // NULL for global scope
+    int refcount;                // References held on this scope
+    struct Environment* parent;  // Owning reference; NULL for global
 } Environment;
 
 // === Lifecycle ===
 
-// Create a new environment. Pass NULL for the global scope.
-// For a nested scope (function call, block), pass the enclosing env.
+// Create a scope with refcount 1. Takes a reference on parent (if any).
 Environment* env_create(Environment* parent);
 
-// Destroy an environment. Frees all bindings (name strings and
-// Values). Does NOT touch the parent - parents have their own
-// lifecycle.
+// Take an additional reference on an environment.
+void env_retain(Environment* env);
+
+// Release a reference. Frees the environment (and releases its parent)
+// when the last reference is gone.
 void env_destroy(Environment* env);
 
 // === Operations ===
 
-// Define a new binding in the current scope.
-// If the name already exists in THIS scope (not walking parents),
-// the old Value is destroyed and replaced. This matches Python's
-// overwrite semantics for `x = 5; x = 6`.
+// Define or overwrite a binding in THIS scope.
 void env_define(Environment* env, const char* name, Value value);
 
-// Look up a name, walking the parent chain from current up to global.
-// Returns a non-owning pointer to the Value, or NULL if the name
-// is not found in any scope.
+// Look up a name, walking the parent chain. Non-owning pointer or NULL.
 Value* env_get(Environment* env, const char* name);
 
-// Look up a name in THIS scope only (no parent walk).
-// Returns a non-owning pointer, or NULL if not defined here.
+// Look up a name in THIS scope only. Non-owning pointer or NULL.
 Value* env_get_local(Environment* env, const char* name);
 
-
-// Assign to an existing binding. Walks the parent chain to find
-// where the name is defined and updates it there. If not found
-// anywhere, defines it in the current scope (Python's default
-// assignment behavior without `global`/`nonlocal`).
+// Update an existing binding anywhere in the chain, or define locally.
+// (No longer used by the evaluator for plain assignment; kept for
+// future `global`/`nonlocal` support.)
 void env_assign(Environment* env, const char* name, Value value);
 
 #endif // RHELIX_ENVIRONMENT_H

@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include "environment.h"
 
 // === Constructors ===
 
@@ -125,12 +126,16 @@ void value_destroy(Value* value) {
             value->as.string.chars = NULL;
             value->as.string.length = 0;
             break;
-        case VAL_FUNCTION:
-            // Function values are non-owning - the FunctionValue lives
-            // beyond the Value's lifetime (shared across clones,
-            // stored in environment). Destroyed only at process exit
-            // for now. Refcounting or GC will fix this later.
-            break;
+      case VAL_FUNCTION: {
+          FunctionValue* fn = value->as.function;
+          value->as.function = NULL;
+          if (fn && --fn->refcount == 0) {
+              env_destroy(fn->closure);  // Release our hold on the closure
+              free(fn->name);
+              free(fn);
+          }
+          break;
+        }
         case VAL_NATIVE:
             // Native functions are also immortal - see VAL_FUNCTION note.
             break;
@@ -317,14 +322,17 @@ bool value_equals(Value a, Value b) {
 // === Clone ===
 Value value_clone(Value source) {
     switch (source.kind) {
-        case VAL_NONE:
-        case VAL_BOOL:
-        case VAL_INT:
-        case VAL_FLOAT:
-        case VAL_FUNCTION:
-            // Primitives: struct copy is sufficient, nothing owned.
-        case VAL_NATIVE:
-            return source;
+      case VAL_NONE:
+      case VAL_BOOL:
+      case VAL_INT:
+      case VAL_FLOAT:
+      case VAL_NATIVE:
+        // Nothing owned (natives are immortal): struct copy is enough
+        return source;
+      case VAL_FUNCTION:
+        // Functions are shared: bump the refcount
+        if (source.as.function) source.as.function->refcount++;
+        return source;
         case VAL_STRING: {
             // Duplicate the char buffer for independent ownership.
             Value copy;
