@@ -90,6 +90,7 @@ Value value_list(void) {
     l->items = NULL;
     l->count = 0;
     l->capacity = 0;
+    l->refcount = 1;
     v.as.list = l;
     return v;
 }
@@ -137,17 +138,18 @@ void value_destroy(Value* value) {
           free(value->as.range);
           value->as.range = NULL;
           break;
-        case VAL_LIST:
-          if (value->as.list) {
-              // Destroy each contained Value's owned data
-              for (int i = 0; i < value->as.list->count; i++) {
-                  value_destroy(&value->as.list->items[i]);
-              }
-              free(value->as.list->items);
-              free(value->as.list);
-              value->as.list = NULL;
-          }
-          break;
+      case VAL_LIST:
+        if (value->as.list) {
+            ListValue* l = value->as.list;
+            value->as.list = NULL;
+            if (--l->refcount > 0) break;   // Still shared elsewhere
+            for (int i = 0; i < l->count; i++) {
+                value_destroy(&l->items[i]);
+            }
+            free(l->items);
+            free(l);
+        }
+        break;
         default:
             // Primitives own nothing on the heap.
             break;
@@ -313,7 +315,6 @@ bool value_equals(Value a, Value b) {
 }
 
 // === Clone ===
-
 Value value_clone(Value source) {
     switch (source.kind) {
         case VAL_NONE:
@@ -343,51 +344,27 @@ Value value_clone(Value source) {
             }
             return copy;
         }
-      case VAL_RANGE: {
-  Value copy;
-  copy.kind = VAL_RANGE;
-  RangeValue* r = (RangeValue*)malloc(sizeof(RangeValue));
-  if (!r) {
-      copy.kind = VAL_NONE;
-      return copy;
-  }
-  if (source.as.range) {
-      *r = *source.as.range;
-  } else {
-      r->start = r->stop = r->step = r->current = 0;
-  }
-  copy.as.range = r;
-  return copy;
-}
-      case VAL_LIST: {
-          Value copy;
-          copy.kind = VAL_LIST;
-          ListValue* l = (ListValue*)malloc(sizeof(ListValue));
-          if (!l) {
-              copy.kind = VAL_NONE;
-              return copy;
-          }
-          if (source.as.list && source.as.list->count > 0) {
-              l->count = source.as.list->count;
-              l->capacity = source.as.list->count;
-              l->items = (Value*)malloc(sizeof(Value) * l->capacity);
-              if (!l->items) {
-                  free(l);
-                  copy.kind = VAL_NONE;
-                  return copy;
-              }
-              // Deep-copy each element
-              for (int i = 0; i < source.as.list->count; i++) {
-                  l->items[i] = value_clone(source.as.list->items[i]);
-              }
-          } else {
-              l->items = NULL;
-              l->count = 0;
-              l->capacity = 0;
-          }
-          copy.as.list = l;
-          return copy;
-      }
+        case VAL_RANGE: {
+            Value copy;
+            copy.kind = VAL_RANGE;
+            RangeValue* r = (RangeValue*)malloc(sizeof(RangeValue));
+            if (!r) {
+                copy.kind = VAL_NONE;
+                return copy;
+            }
+            if (source.as.range) {
+                *r = *source.as.range;
+            } else {
+                r->start = r->stop = r->step = r->current = 0;
+            }
+            copy.as.range = r;
+            return copy;
+        }
+        case VAL_LIST:
+            // Lists are shared, not copied: bump the refcount and return
+            // the same ListValue. This gives Python's reference semantics.
+            if (source.as.list) source.as.list->refcount++;
+            return source;
         default:
             // Unknown kinds return None (safe fallback).
             return value_none();

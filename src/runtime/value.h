@@ -91,12 +91,13 @@ typedef struct RangeValue {
 //
 // Owned by Values (unlike immortal VAL_FUNCTION/VAL_NATIVE), so
 // value_destroy frees the heap array and the ListValue struct.
+
 typedef struct ListValue {
     Value* items;      // Owned array of Values (NULL when capacity == 0)
     int count;         // Logical size
     int capacity;      // Allocated slots
+    int refcount;      // Number of Values sharing this list
 } ListValue;
-
 
 typedef struct Value {
     ValueKind kind;

@@ -1,0 +1,32 @@
+# Assignment shares the list
+a = [1, 2, 3]
+b = a
+b[0] = 99
+print(a)
+
+# Functions can change a list they receive
+def zero_first(xs):
+    xs[0] = 0
+nums = [5, 6, 7]
+zero_first(nums)
+print(nums)
+
+def fill(xs, value):
+    for k in range(len(xs)):
+        xs[k] = value
+row = [0, 0, 0]
+fill(row, 7)
+print(row)
+
+# Rebinding a name doesn't affect the other name
+c = [1, 2]
+d = c
+d = [3, 4]
+print(c)
+print(d)
+
+# Inner lists are shared too
+grid = [[1, 2], [3, 4]]
+first_row = grid[0]
+first_row[1] = 20
+print(grid)
