@@ -276,123 +276,159 @@ static bool holds_only_reference(Value v) {
     return false;
 }
 
-// Calling a class creates an instance: Point()
-// (Part 2 replaces this to run __init__.)
-static Value instantiate(ASTNode* node, ClassValue* klass, Environment* env) {
-    (void)env;
-    if (node->as.call.arg_count > 0) {
-        return runtime_error(node, "%s() takes no arguments", klass->name);
+// Calls a user-defined function. When self is non-NULL (a method call),
+// it is bound to the first parameter and the call's arguments fill the
+// rest. Arguments are evaluated in the caller's environment.
+static Value invoke_function(ASTNode* node, FunctionValue* fn, Value* self,
+                             Environment* env) {
+    ASTNode* def = fn->definition;
+    const char* fname = fn->name ? fn->name : "<anonymous>";
+    int offset = self ? 1 : 0;
+    int params = def->as.function_def.param_count;
+    int given = node->as.call.arg_count;
+
+    if (self && params < 1) {
+        return runtime_error(node,
+            "method %s() must take 'self' as its first parameter", fname);
     }
+    if (params - offset != given) {
+        return runtime_error(node,
+            "%s() takes %d arguments but %d were given",
+            fname, params - offset, given);
+    }
+
+    Environment* call_env = env_create(fn->closure);
+    if (!call_env) {
+        return runtime_error(node, "could not create call environment");
+    }
+
+    if (self) {
+        env_define(call_env, def->as.function_def.params[0].name,
+                   value_clone(*self));
+    }
+    for (int i = 0; i < given; i++) {
+        Value arg_val = evaluate(node->as.call.args[i], env);
+        env_define(call_env, def->as.function_def.params[i + offset].name,
+                   arg_val);
+    }
+
+    StmtResult body_result = evaluate_statement(def->as.function_def.body, call_env);
+    Value return_value;
+    if (body_result.signal == SIGNAL_RETURN) {
+        return_value = body_result.value;
+    } else {
+        value_destroy(&body_result.value);
+        return_value = value_none();
+    }
+
+    env_destroy(call_env);  // Releases the scope (kept alive if a closure captured it)
+    return return_value;
+}
+
+// Calling a class: Point(3, 4) creates an instance, then runs __init__
+// (if the class defines one) with the new instance as self.
+static Value instantiate(ASTNode* node, ClassValue* klass, Environment* env) {
     Value inst = value_instance(klass);
     if (inst.kind != VAL_INSTANCE) {
         return runtime_error(node, "could not allocate instance");
     }
+
+    Value* init = env_get_local(klass->attrs, "__init__");
+    if (init && init->kind == VAL_FUNCTION && init->as.function) {
+        Value init_ref = value_clone(*init);
+        Value result = invoke_function(node, init_ref.as.function, &inst, env);
+        value_destroy(&result);  // __init__'s return value is ignored
+        value_destroy(&init_ref);
+    } else if (node->as.call.arg_count > 0) {
+        value_destroy(&inst);
+        return runtime_error(node,
+            "%s() takes no arguments (define __init__ to accept them)",
+            klass->name);
+    }
     return inst;
 }
-
 // === Function calls ===
 // Evaluates a call: extracts the callable, evaluates arguments,
 // creates a child environment with parameters bound, executes the
 // body, unwinds on return.
 
 static Value eval_call(ASTNode* node, Environment* env) {
-    // Evaluate the callee expression
-    Value callee = evaluate(node->as.call.callee, env);
+    ASTNode* callee_node = node->as.call.callee;
+    Value callee;
 
-    // Dispatch based on callee kind
-if (callee.kind == VAL_NATIVE) {
-    NativeFunction* nfn = callee.as.native;
-    if (!nfn) {
+    // obj.method(args): if obj is an instance and the name is a method
+    // on its class, call it with obj bound to the first parameter (self).
+    if (callee_node->type == AST_ATTRIBUTE) {
+        Value obj = evaluate(callee_node->as.attribute.object, env);
+        if (obj.kind == VAL_INSTANCE && obj.as.instance) {
+            InstanceValue* inst = obj.as.instance;
+            const char* name = callee_node->as.attribute.name;
+            // An instance field with the same name hides the method (Python rule)
+            Value* method = env_get_local(inst->fields, name)
+                ? NULL
+                : env_get_local(inst->klass->attrs, name);
+            if (method && method->kind == VAL_FUNCTION && method->as.function) {
+                Value fn_ref = value_clone(*method);  // Keep the method alive during the call
+                Value result = invoke_function(node, fn_ref.as.function, &obj, env);
+                value_destroy(&fn_ref);
+                value_destroy(&obj);
+                return result;
+            }
+        }
+        // Not a method call: read the attribute from the object we already have
+        callee = get_attribute(callee_node, obj);
+        value_destroy(&obj);
+    } else {
+        callee = evaluate(callee_node, env);
+    }
+
+    // Native (C) function
+    if (callee.kind == VAL_NATIVE) {
+        NativeFunction* nfn = callee.as.native;
+        if (!nfn) {
+            value_destroy(&callee);
+            return runtime_error(node, "value is not callable");
+        }
+
+        int actual = node->as.call.arg_count;
+        if (nfn->arity != -1 && nfn->arity != actual) {
+            value_destroy(&callee);
+            return runtime_error(node,
+                "%s() takes %d arguments but %d were given",
+                nfn->name ? nfn->name : "<native>", nfn->arity, actual);
+        }
+
+        Value* args = (Value*)malloc(sizeof(Value) * (actual > 0 ? actual : 1));
+        for (int i = 0; i < actual; i++) {
+            args[i] = evaluate(node->as.call.args[i], env);
+        }
+
+        Value result = nfn->fn(actual, args);
+
+        for (int i = 0; i < actual; i++) {
+            value_destroy(&args[i]);
+        }
+        free(args);
+        value_destroy(&callee);
+        return result;
+    }
+
+    // Calling a class creates an instance
+    if (callee.kind == VAL_CLASS && callee.as.klass) {
+        Value result = instantiate(node, callee.as.klass, env);
+        value_destroy(&callee);
+        return result;
+    }
+
+    if (callee.kind != VAL_FUNCTION || !callee.as.function) {
         value_destroy(&callee);
         return runtime_error(node, "value is not callable");
     }
 
-    int actual = node->as.call.arg_count;
-    if (nfn->arity != -1 && nfn->arity != actual) {
-        value_destroy(&callee);
-        return runtime_error(node,
-            "%s() takes %d arguments but %d were given",
-            nfn->name ? nfn->name : "<native>", nfn->arity, actual);
-    }
-
-    // Evaluate all arguments into a stack array
-    Value* args = (Value*)malloc(sizeof(Value) * (actual > 0 ? actual : 1));
-    for (int i = 0; i < actual; i++) {
-        args[i] = evaluate(node->as.call.args[i], env);
-    }
-
-    Value result = nfn->fn(actual, args);
-
-    // Destroy the arg values (native received them by value)
-    for (int i = 0; i < actual; i++) {
-        value_destroy(&args[i]);
-    }
-    free(args);
+    // Plain user-defined function
+    Value result = invoke_function(node, callee.as.function, NULL, env);
     value_destroy(&callee);
     return result;
-}
-// Calling a class creates an instance
-if (callee.kind == VAL_CLASS && callee.as.klass) {
-    Value result = instantiate(node, callee.as.klass, env);
-    value_destroy(&callee);
-    return result;
-}
-if (callee.kind != VAL_FUNCTION || !callee.as.function) {
-    value_destroy(&callee);
-    return runtime_error(node, "value is not callable");
-}
-
-    FunctionValue* fn = callee.as.function;
-    ASTNode* def = fn->definition;
-
-    // Check arity: parameter count vs argument count
-    int expected = def->as.function_def.param_count;
-    int actual = node->as.call.arg_count;
-    if (expected != actual) {
-        value_destroy(&callee);
-        return runtime_error(node,
-            "%s() takes %d arguments but %d were given",
-            fn->name ? fn->name : "<anonymous>", expected, actual);
-    }
-
-    // Create child environment with closure as parent
-    Environment* call_env = env_create(fn->closure);
-    if (!call_env) {
-        value_destroy(&callee);
-        return runtime_error(node, "could not create call environment");
-    }
-
-    // Evaluate each argument and bind to the corresponding parameter
-    for (int i = 0; i < actual; i++) {
-        Value arg_val = evaluate(node->as.call.args[i], env);
-        const char* param_name = def->as.function_def.params[i].name;
-        env_define(call_env, param_name, arg_val);
-    }
-
-    // Execute the body as a block
-    StmtResult body_result = evaluate_statement(def->as.function_def.body, call_env);
-
-    // Value from return, or VAL_NONE if fell off the end
-    Value return_value = body_result.signal == SIGNAL_RETURN
-        ? body_result.value
-        : value_none();
-
-    // If body_result.value was NOT the return value (i.e., no return
-    // fired but last statement evaluated), destroy it to avoid leak.
-    // (When body_result.signal is SIGNAL_RETURN, we're using its value as
-    // return_value so we DON'T destroy it.)
-    if (body_result.signal != SIGNAL_RETURN) {
-        value_destroy(&body_result.value);
-    }
-
-    // Destroy the call environment (parameters and locals are freed here)
-    env_destroy(call_env);
-
-    // Destroy the callee Value (it was a clone anyway - FunctionValue
-    // itself lives on)
-    value_destroy(&callee);
-
-    return return_value;
 }
 
 // === Subscripts (indexing) ===

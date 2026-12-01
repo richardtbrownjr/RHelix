@@ -1,0 +1,83 @@
+class Counter:
+    def __init__(self):
+        self.count = 0
+
+    def increment(self):
+        self.count += 1
+
+    def get(self):
+        return self.count
+
+c = Counter()
+c.increment()
+c.increment()
+c.increment()
+print(c.get())
+
+# Each instance has its own state
+d = Counter()
+d.increment()
+print(d.get(), c.get())
+
+class Point:
+    def __init__(self, x, y):
+        self.x = x
+        self.y = y
+
+    def move(self, dx, dy):
+        self.x += dx
+        self.y += dy
+
+    def reset(self):
+        self.move(-self.x, -self.y)
+
+    def describe(self):
+        return "(" + str(self.x) + ", " + str(self.y) + ")"
+
+p = Point(3, 4)
+print(p.describe())
+p.move(1, -2)
+print(p.describe())
+p.reset()
+print(p.describe())
+
+class BankAccount:
+    def __init__(self, owner, balance):
+        self.owner = owner
+        self.balance = balance
+        self.frozen = False
+
+    def deposit(self, amount):
+        if amount > 0:
+            self.balance += amount
+        return self.balance
+
+    def withdraw(self, amount):
+        if amount > 0 and amount < self.balance and not self.frozen:
+            self.balance -= amount
+            return True
+        return False
+
+    def report(self):
+        return self.owner + ": " + str(self.balance)
+
+acct = BankAccount("Richard", 100)
+acct.deposit(50)
+print(acct.withdraw(30))
+print(acct.withdraw(500))
+print(acct.report())
+acct.frozen = True
+print(acct.withdraw(10))
+
+# Instances in lists, passed to functions
+points = [Point(0, 0), Point(1, 1), Point(2, 2)]
+for pt in points:
+    pt.move(10, 10)
+print(points[2].describe())
+
+def total_x(pts):
+    total = 0
+    for pt in pts:
+        total += pt.x
+    return total
+print(total_x(points))
