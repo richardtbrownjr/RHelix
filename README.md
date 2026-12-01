@@ -147,7 +147,8 @@ def withdraw(account, amount):
 ## In Progress
 
 ### Interpreter
-- [ ] Classes and instances
+- [ ] Inheritance and `super()`
+- [ ] Bound methods
 - [ ] Dict literals
 - [ ] Cycle collection for reference cycles
 
@@ -160,6 +161,11 @@ def withdraw(account, amount):
 - **No `global` or `nonlocal`.** Assignment inside a function always creates a local, so a function can read a global but can't rebind it. Changing elements of a global list (`data[0] += 1`) works.
 - **List equality is identity.** `[1, 2] == [1, 2]` is false because lists compare by identity, not contents.
 - **Column numbers in error messages are sometimes off by one.**
+- **Methods don't stay attached to their object.** `p.move(1, 2)` works, but `m = p.move` gives the plain function without `p`, so calling `m(1, 2)` later fails. Planned fix: bound methods (candidate I).
+- **No inheritance yet.** `class Dog(Animal):` parses but reports a runtime error. Planned: candidate H.
+- **Class-level names are visible inside methods.** A method can refer to a class variable by its bare name; Python requires `self.name` or `ClassName.name`.
+- **`type()` doesn't know newer types.** It returns `"unknown"` for lists, classes, and instances.
+- **Three semantic tests fail.** "Loop variable used in body", "break inside for", and "break inside nested for-if" loop over an undefined `items`. They predate name resolution; the code is fine, the tests need `items` defined. Planned: candidate J.
 
 ## Build and Test
 
@@ -309,7 +315,10 @@ utilities.
 - ✅ Python scoping rules — assignment and loop variables inside a function now bind locally instead of overwriting a global of the same name (`x = 1; def f(): x = 2` leaves global `x` at 1); `x += 1` requires `x` in the current scope; new `env_get_local`; also fixed an augmented-assignment case that had been pasted inside `AST_ASSIGNMENT`
 - ✅ Shared lists — `ListValue` is reference counted; `b = a` and function arguments share the same list, so `zero_first(nums)` changes the caller's list like Python
 - ✅ Nested closures fixed — Environments and FunctionValues are reference counted; a function keeps its defining scope alive after the outer call returns, so `make_adder` and `make_counter` patterns work and independent counters stay independent; retires the long-standing nested-closure known issue; 18 program tests and all seven C test suites passing
-- 🚧 Next-session candidates: (B) classes and instances — `VAL_CLASS`, `VAL_INSTANCE`, method dispatch with `self` binding, `AST_ATTRIBUTE` reads and writes; now unblocked by shared lifetimes, so instances can be shared and mutated through `self`; (E) dict literals via `VAL_DICT` — reuses the subscript and refcount machinery; (D) error messages with source context lines; (G) cycle collection — refcounting can't free cycles (a nested function and the scope it closes over, or a list containing itself), which currently leak; `memory_manager.c` has a stub for this
+- ✅ Classes, instances, and attributes — new reference-counted `VAL_CLASS` and `VAL_INSTANCE`; a class body runs in its own scope, which becomes the class's attribute table; `p.x` reads instance fields first, then the class; `p.x = v`, `p.y += 1`, nested `box.inner.x = 7` and `box.items[0] = 100`; class variables act as shared defaults, and `c.version += 1` copies the value onto the instance (Python semantics); instances are shared, so `q = p` and function arguments refer to the same object
+- ✅ Methods, `self`, and `__init__` — `obj.method(args)` binds `obj` as the first parameter; `Point(3, 4)` creates an instance and runs `__init__`; methods can call other methods through `self`; new `invoke_function` helper shared by plain calls, methods, and `__init__`; the `withdraw` example this README has long shown as "parses without complaint" now runs; 20 program tests passing
+- ✅ Un-reserved the original memory keywords — `move`, `alloc`, `stack`, `owned`, and `weak` were still in the lexer's keyword table even though the parser never used them, which made `def move(self, dx, dy):` a parse error; they are now ordinary names, the same treatment `arena` and `parallel` got earlier
+-- 🚧 Next-session candidates: (H) inheritance — `class Dog(Animal):`, method lookup walks to the base class, `super()`; the parser already handles base classes; (E) dict literals via `VAL_DICT` — reuses the subscript and refcount machinery; (I) bound methods — `m = p.move` keeps `p` attached so `m(1, 2)` works later; (J) clean up three semantic tests that loop over an undefined `items` and have been failing since name resolution shipped; (D) error messages with source context lines; (G) cycle collection for reference cycles
 
 ## License
 
