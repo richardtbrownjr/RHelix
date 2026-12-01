@@ -31,6 +31,8 @@ typedef enum {
     VAL_NATIVE,    // C-implemented function callable from RHelix
     VAL_RANGE,     // Lazy integer range (start, stop, step)
     VAL_LIST,      // Dynamic array of Values
+    VAL_CLASS,     // A class: name + attribute table (methods, class variables)
+    VAL_INSTANCE,  // An object: its class + its own fields
 } ValueKind;
 
 // Forward declarations to avoid circular includes.
@@ -100,6 +102,24 @@ typedef struct ListValue {
     int refcount;      // Number of Values sharing this list
 } ListValue;
 
+// A class. Running the class body fills `attrs` with its methods and
+// class-level variables. Reference counted: `Q = Point` shares the class.
+typedef struct ClassValue {
+    char* name;                  // Owned - strdup'd
+    struct Environment* attrs;   // Owning reference: methods + class variables
+    int refcount;
+} ClassValue;
+
+// An instance of a class. Fields live in their own Environment with no
+// parent, so `p.x` never accidentally finds a global named x.
+// Reference counted: `q = p` and passing p to a function share it.
+typedef struct InstanceValue {
+    ClassValue* klass;           // Owning reference (keeps the class alive)
+    struct Environment* fields;  // Owning reference: per-instance attributes
+    int refcount;
+} InstanceValue;
+
+
 typedef struct Value {
     ValueKind kind;
     union {
@@ -114,6 +134,8 @@ typedef struct Value {
         NativeFunction* native;   // Non-owning pointer (immortal)
         RangeValue* range;        // Owned - freed by value_destroy
         ListValue* list;          // Owned - freed by value_destroy
+        ClassValue* klass;        // Owned (refcounted)
+        InstanceValue* instance;  // Owned (refcounted)
     } as;
 } Value;
 
@@ -131,6 +153,9 @@ Value value_native(NativeFunction* fn);
 Value value_range(long long start, long long stop, long long step);
 Value value_list(void);                           // Empty list
 void list_append(ListValue* list, Value element); // Takes ownership of element
+Value value_class(const char* name, struct Environment* attrs); // Takes over the caller's reference to attrs
+Value value_instance(ClassValue* klass);                         // New empty instance; retains klass
+
 
 
 // === Destructor ===

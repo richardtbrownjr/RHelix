@@ -1,0 +1,58 @@
+class Point:
+    pass
+
+p = Point()
+p.x = 3
+p.y = 4
+print(p.x)
+print(p.y)
+print(p.x + p.y)
+
+# Fields can be updated
+p.x = 10
+p.y += 1
+print(p.x, p.y)
+
+# Instances are shared, like lists
+q = p
+q.x = 99
+print(p.x)
+
+# Functions can change an instance they receive
+def move_right(pt, amount):
+    pt.x += amount
+move_right(p, 1)
+print(p.x)
+
+# Each instance has its own fields
+a = Point()
+b = Point()
+a.x = 1
+b.x = 2
+print(a.x, b.x)
+
+# Class variables act as shared defaults
+class Config:
+    version = 1
+    name = "rhelix"
+
+print(Config.version)
+c = Config()
+print(c.name)
+
+# Updating through an instance gives that instance its own copy
+c.version += 1
+print(c.version)
+print(Config.version)
+
+# Attributes can hold lists and other objects
+box = Point()
+box.items = [1, 2, 3]
+box.items[0] = 100
+print(box.items)
+box.inner = Point()
+box.inner.x = 7
+print(box.inner.x)
+
+print(p)
+print(Point)

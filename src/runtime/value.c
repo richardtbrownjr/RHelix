@@ -116,8 +116,51 @@ void list_append(ListValue* list, Value element) {
     list->items[list->count++] = element;
 }
 
-// === Destructor ===
+Value value_class(const char* name, Environment* attrs) {
+    Value v;
+    ClassValue* c = (ClassValue*)malloc(sizeof(ClassValue));
+    if (!c) {
+        env_destroy(attrs);
+        v.kind = VAL_NONE;
+        return v;
+    }
+    c->name = strdup(name ? name : "<class>");
+    c->attrs = attrs;
+    c->refcount = 1;
+    v.kind = VAL_CLASS;
+    v.as.klass = c;
+    return v;
+}
 
+Value value_instance(ClassValue* klass) {
+    Value v;
+    v.kind = VAL_NONE;
+    if (!klass) return v;
+
+    InstanceValue* inst = (InstanceValue*)malloc(sizeof(InstanceValue));
+    if (!inst) return v;
+    inst->fields = env_create(NULL);  // No parent: fields only
+    if (!inst->fields) {
+        free(inst);
+        return v;
+    }
+    inst->klass = klass;
+    klass->refcount++;                // The instance keeps its class alive
+    inst->refcount = 1;
+
+    v.kind = VAL_INSTANCE;
+    v.as.instance = inst;
+    return v;
+}
+// === Destructor ===
+// Drops one reference to a class; frees it when the last one goes.
+static void class_release(ClassValue* c) {
+    if (c && --c->refcount == 0) {
+        env_destroy(c->attrs);
+        free(c->name);
+        free(c);
+    }
+}
 void value_destroy(Value* value) {
     if (!value) return;
     switch (value->kind) {
@@ -126,35 +169,51 @@ void value_destroy(Value* value) {
             value->as.string.chars = NULL;
             value->as.string.length = 0;
             break;
-      case VAL_FUNCTION: {
-          FunctionValue* fn = value->as.function;
-          value->as.function = NULL;
-          if (fn && --fn->refcount == 0) {
-              env_destroy(fn->closure);  // Release our hold on the closure
-              free(fn->name);
-              free(fn);
-          }
-          break;
+        case VAL_FUNCTION: {
+            FunctionValue* fn = value->as.function;
+            value->as.function = NULL;
+            if (fn && --fn->refcount == 0) {
+                env_destroy(fn->closure);  // Release our hold on the closure
+                free(fn->name);
+                free(fn);
+            }
+            break;
         }
         case VAL_NATIVE:
-            // Native functions are also immortal - see VAL_FUNCTION note.
+            // Native functions are immortal (static records); nothing to free.
             break;
         case VAL_RANGE:
-          free(value->as.range);
-          value->as.range = NULL;
-          break;
-      case VAL_LIST:
-        if (value->as.list) {
-            ListValue* l = value->as.list;
-            value->as.list = NULL;
-            if (--l->refcount > 0) break;   // Still shared elsewhere
-            for (int i = 0; i < l->count; i++) {
-                value_destroy(&l->items[i]);
+            free(value->as.range);
+            value->as.range = NULL;
+            break;
+        case VAL_LIST:
+            if (value->as.list) {
+                ListValue* l = value->as.list;
+                value->as.list = NULL;
+                if (--l->refcount > 0) break;   // Still shared elsewhere
+                for (int i = 0; i < l->count; i++) {
+                    value_destroy(&l->items[i]);
+                }
+                free(l->items);
+                free(l);
             }
-            free(l->items);
-            free(l);
+            break;
+        case VAL_CLASS: {
+            ClassValue* c = value->as.klass;
+            value->as.klass = NULL;
+            class_release(c);
+            break;
         }
-        break;
+        case VAL_INSTANCE: {
+            InstanceValue* inst = value->as.instance;
+            value->as.instance = NULL;
+            if (inst && --inst->refcount == 0) {
+                env_destroy(inst->fields);
+                class_release(inst->klass);
+                free(inst);
+            }
+            break;
+        }
         default:
             // Primitives own nothing on the heap.
             break;
@@ -263,6 +322,15 @@ char* value_to_string(Value value) {
     buf[len] = '\0';
     return buf;
 }
+      case VAL_CLASS:
+          snprintf(buf, sizeof(buf), "<class %s>",
+                   value.as.klass ? value.as.klass->name : "?");
+          return strdup(buf);
+      case VAL_INSTANCE:
+          snprintf(buf, sizeof(buf), "<%s object>",
+                   value.as.instance && value.as.instance->klass
+                       ? value.as.instance->klass->name : "?");
+          return strdup(buf);
         default:
             return strdup("<unknown>");
     }
@@ -310,12 +378,16 @@ bool value_equals(Value a, Value b) {
             return a.as.range->start == b.as.range->start
                 && a.as.range->stop == b.as.range->stop
                 && a.as.range->step == b.as.range->step;
-        case VAL_LIST:
-          // Identity comparison - same ListValue pointer.
-          // Structural equality can be added later if needed.
-          return a.as.list == b.as.list;
-        default:
-            return false;
+      case VAL_LIST:
+      // Identity comparison - same ListValue pointer.
+      // Structural equality can be added later if needed.
+      return a.as.list == b.as.list;
+    case VAL_CLASS:
+      return a.as.klass == b.as.klass;
+    case VAL_INSTANCE:
+      return a.as.instance == b.as.instance;
+    default:
+        return false;
     }
 }
 
@@ -373,6 +445,12 @@ Value value_clone(Value source) {
             // the same ListValue. This gives Python's reference semantics.
             if (source.as.list) source.as.list->refcount++;
             return source;
+        case VAL_CLASS:
+          if (source.as.klass) source.as.klass->refcount++;
+          return source;
+        case VAL_INSTANCE:
+          if (source.as.instance) source.as.instance->refcount++;
+          return source;
         default:
             // Unknown kinds return None (safe fallback).
             return value_none();

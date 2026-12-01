@@ -227,6 +227,68 @@ static Value eval_unary(ASTNode* node, Environment* env) {
     value_destroy(&operand);
     return runtime_error(node, "unsupported unary op");
 }
+// === Classes, instances, and attributes ===
+
+// Reads attribute `name` from an already-evaluated object. Instance
+// fields win; otherwise falls back to the class (methods, class variables).
+// Does not consume obj. Returns an owned Value.
+static Value get_attribute(ASTNode* node, Value obj) {
+    const char* name = node->as.attribute.name;
+
+    if (obj.kind == VAL_INSTANCE && obj.as.instance) {
+        InstanceValue* inst = obj.as.instance;
+        Value* field = env_get_local(inst->fields, name);
+        if (field) return value_clone(*field);
+        Value* cls_attr = env_get_local(inst->klass->attrs, name);
+        if (cls_attr) return value_clone(*cls_attr);
+        return runtime_error(node, "'%s' object has no attribute '%s'",
+                             inst->klass->name, name);
+    }
+    if (obj.kind == VAL_CLASS && obj.as.klass) {
+        Value* attr = env_get_local(obj.as.klass->attrs, name);
+        if (attr) return value_clone(*attr);
+        return runtime_error(node, "class '%s' has no attribute '%s'",
+                             obj.as.klass->name, name);
+    }
+    return runtime_error(node, "value has no attribute '%s'", name);
+}
+
+// Evaluates obj.name
+static Value eval_attribute(ASTNode* node, Environment* env) {
+    Value obj = evaluate(node->as.attribute.object, env);
+    Value result = get_attribute(node, obj);
+    value_destroy(&obj);
+    return result;
+}
+
+// The table an object stores its attributes in, or NULL if it has none.
+static Environment* attr_table(Value v) {
+    if (v.kind == VAL_INSTANCE && v.as.instance) return v.as.instance->fields;
+    if (v.kind == VAL_CLASS && v.as.klass) return v.as.klass->attrs;
+    return NULL;
+}
+
+// True if v is the only reference to its object, meaning the object
+// disappears as soon as v is released (e.g., the temporary in Point().x).
+static bool holds_only_reference(Value v) {
+    if (v.kind == VAL_INSTANCE && v.as.instance) return v.as.instance->refcount == 1;
+    if (v.kind == VAL_CLASS && v.as.klass) return v.as.klass->refcount == 1;
+    return false;
+}
+
+// Calling a class creates an instance: Point()
+// (Part 2 replaces this to run __init__.)
+static Value instantiate(ASTNode* node, ClassValue* klass, Environment* env) {
+    (void)env;
+    if (node->as.call.arg_count > 0) {
+        return runtime_error(node, "%s() takes no arguments", klass->name);
+    }
+    Value inst = value_instance(klass);
+    if (inst.kind != VAL_INSTANCE) {
+        return runtime_error(node, "could not allocate instance");
+    }
+    return inst;
+}
 
 // === Function calls ===
 // Evaluates a call: extracts the callable, evaluates arguments,
@@ -269,7 +331,12 @@ if (callee.kind == VAL_NATIVE) {
     value_destroy(&callee);
     return result;
 }
-
+// Calling a class creates an instance
+if (callee.kind == VAL_CLASS && callee.as.klass) {
+    Value result = instantiate(node, callee.as.klass, env);
+    value_destroy(&callee);
+    return result;
+}
 if (callee.kind != VAL_FUNCTION || !callee.as.function) {
     value_destroy(&callee);
     return runtime_error(node, "value is not callable");
@@ -439,6 +506,40 @@ static Value* resolve_place(ASTNode* node, Environment* env) {
         }
         return &container->as.list->items[idx];
     }
+    if (node->type == AST_ATTRIBUTE) {
+    const char* name = node->as.attribute.name;
+    Value obj = evaluate(node->as.attribute.object, env);
+    Environment* table = attr_table(obj);
+    if (!table) {
+        value_destroy(&obj);
+        runtime_error(node, "value has no attribute '%s'", name);
+        return NULL;
+    }
+    // If nothing else holds this object (e.g. Point().x += 1), its
+    // storage vanishes when we release it, so there's no place to write.
+    if (holds_only_reference(obj)) {
+        value_destroy(&obj);
+        runtime_error(node, "cannot modify an attribute of a temporary value");
+        return NULL;
+    }
+
+    Value* slot = env_get_local(table, name);
+    // Python rule: p.count += 1 reads the class's value when the
+    // instance has none, then writes the result onto the instance.
+    if (!slot && obj.kind == VAL_INSTANCE) {
+        Value* cls_attr = env_get_local(obj.as.instance->klass->attrs, name);
+        if (cls_attr) {
+            env_define(table, name, value_clone(*cls_attr));
+            slot = env_get_local(table, name);
+        }
+    }
+    value_destroy(&obj);  // Object stays alive: something else holds it
+    if (!slot) {
+        runtime_error(node, "no attribute '%s' to update", name);
+        return NULL;
+    }
+    return slot;
+}
 
     runtime_error(node, "cannot assign to this expression");
     return NULL;
@@ -528,7 +629,7 @@ Value evaluate(ASTNode* node, Environment* env) {
 
         // === Deferred to future sessions ===
         case AST_ATTRIBUTE:
-            return runtime_error(node, "attribute access not yet supported");
+            return eval_attribute(node, env);
         case AST_SUBSCRIPT:
             return eval_subscript(node, env);
       case AST_LIST_LITERAL: {
@@ -595,8 +696,24 @@ StmtResult evaluate_statement(ASTNode* node, Environment* env) {
                 return stmt_ok(value_none());
             }
 
-            return stmt_ok(runtime_error(node,
-                "assignment target must be an identifier or subscript"));
+            if (target->type == AST_ATTRIBUTE) {
+    Value rhs = evaluate(node->as.assignment.value, env);
+    Value obj = evaluate(target->as.attribute.object, env);
+    Environment* table = attr_table(obj);
+    if (!table) {
+        value_destroy(&rhs);
+        value_destroy(&obj);
+        return stmt_ok(runtime_error(node,
+            "cannot set attribute '%s' on this value",
+            target->as.attribute.name));
+    }
+    env_define(table, target->as.attribute.name, rhs);  // Takes ownership
+    value_destroy(&obj);
+    return stmt_ok(value_none());
+}
+
+return stmt_ok(runtime_error(node,
+    "assignment target must be a name, subscript, or attribute"));
         }
 
         // === Augmented assignment (+=, -=, *=, /=, %=) ===
@@ -828,9 +945,29 @@ StmtResult evaluate_statement(ASTNode* node, Environment* env) {
           return stmt_ok(runtime_error(node,
               "for loop requires a range or list"));
       }
-        case AST_CLASS_DEF:
-            return stmt_ok(runtime_error(node,
-                "class definitions not yet supported (Session 5)"));
+      case AST_CLASS_DEF: {
+  if (node->as.class_def.base_count > 0) {
+      return stmt_ok(runtime_error(node,
+          "inheritance is not supported yet (class '%s')",
+          node->as.class_def.name));
+  }
+  // Run the class body in its own scope. Every def and assignment
+  // in the body lands there, and that scope becomes the class's
+  // attribute table.
+  Environment* attrs = env_create(env);
+  if (!attrs) {
+      return stmt_ok(runtime_error(node, "could not create class scope"));
+  }
+  StmtResult body = evaluate_statement(node->as.class_def.body, attrs);
+  value_destroy(&body.value);
+
+  Value cls = value_class(node->as.class_def.name, attrs);
+  if (cls.kind != VAL_CLASS) {
+      return stmt_ok(runtime_error(node, "could not allocate class"));
+  }
+  env_define(env, node->as.class_def.name, cls);
+  return stmt_ok(value_none());
+}
 
         default:
             // Bare expression as statement
